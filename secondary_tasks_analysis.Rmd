@@ -165,7 +165,10 @@ generate_table <- function(
     as.character() %>%
     str_replace_all(
       c(
-        "\\\\begin\\{table\\}" = "\\\\begin{table}[htbp]\n\\\\centering\n\\\\small\n\\\\begin{adjustbox}{max width=\\\\textwidth}",
+        "\\\\begin\\{table\\}" = paste0(
+          "\\\\begin{table}[htbp]\n\\\\centering\n\\\\small\n",
+          "\\\\begin{adjustbox}{max width=\\\\textwidth}"
+        ),
         "\\\\end\\{table\\}" = "\\\\end{adjustbox}\n\\\\end{table}",
         "component(?!s are reported)" = "Component",
         "conditional" = "Conditional",
