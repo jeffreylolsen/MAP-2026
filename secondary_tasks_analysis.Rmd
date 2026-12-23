@@ -104,17 +104,16 @@ qs_readm("./data/final_data.qs")
 #| include = FALSE
 
 generate_table <- function(
-  model_list,
-  title,
-  label,
-  shape = term ~ model,
-  align = "lrrr",
-  statistic = c("conf.int", "p.value"),
-  additional_note = NULL,
-  remove_rt_header = FALSE,
-  include_ci_note = TRUE,
-  ...
-) {
+    model_list,
+    title,
+    label,
+    shape = term ~ model,
+    align = "lrrr",
+    statistic = c("conf.int", "p.value"),
+    additional_note = NULL,
+    remove_rt_header = FALSE,
+    include_ci_note = TRUE,
+    ...) {
   modelsummary(
     model_list,
     ...,
@@ -650,47 +649,50 @@ lapply(models[["reaction_vs_latdev_by_drive"]], summary)
 ## SDLP by task segment
 
 ```{r SDLP by task segment}
-lapply(models[["lat_dev_phase"]], summary)
-lapply(
-  models[["lat_dev_phase"]],
-  function(model) {
+#| warning = FALSE,
+#| fig.show = "hold"
+
+for (frames in c("180", "300", "600")) {
+  print(glue("Segment length: {as.numeric(frames) / 60}s"))
+  print(summary(models[["lat_dev_phase"]][[frames]]))
+  print(
     plot_model(
-      model,
+      models[["lat_dev_phase"]][[frames]],
       type = "pred",
       terms = c("BAC", "KSS_cent"),
       ci.lvl = 0.95,
       axis.title = c("BrAC", "SDLP"),
       legend.title = "KSS - 5\n(median centered)",
-      title = "Interaction plot: SDLP vs BrAC"
+      title = glue(
+        "Interaction plot: SDLP vs BrAC, by KSS ",
+        "({as.numeric(frames)/60}s segments)"
+      )
     ) + scale_x_continuous(labels = function(x) x / 100)
-  }
-)
-lapply(
-  models[["lat_dev_phase"]],
-  function(model) {
+  )
+  print(
     plot_model(
-      model,
+      models[["lat_dev_phase"]][[frames]],
       type = "pred",
       terms = c("BAC", "Phase"),
       ci.lvl = 0.95,
-      axis.title = c("BrAC", "Phase"),
+      axis.title = c("BrAC", "SDLP"),
       legend.title = "Segment type",
-      title = "Interaction plot: SDLP vs Phase"
+      title = glue(
+        "Interaction plot: SDLP vs BrAC, by Phase ",
+        "({as.numeric(frames)/60}s segments)"
+      )
     ) + scale_x_continuous(labels = function(x) x / 100)
-  }
-)
-lapply(
-  models[["lat_dev_phase_visreg"]],
-  function(x) {
-    print(
-      plot(
-        x,
-        layout = c(3, 1),
-        gg = TRUE
-      ) + scale_x_continuous(labels = function(x) x / 100)
-    )
-  }
-)
+  )
+  print(
+    plot(models[["lat_dev_phase_visreg"]][[frames]]) +
+      scale_x_continuous(labels = function(x) x / 100) +
+      labs(
+        title = glue("Visreg ({as.numeric(frames)/60}s segments)"),
+        x = "BrAC",
+        y = "SDLP (ft)"
+      )
+  )
+}
 ```
 
 ## Lane departure logit
@@ -721,6 +723,8 @@ summary(models[["reaction_time"]])
 ## `Per_Close` analysis
 
 ```{r Per_Close analysis}
+#| fig.show = "hold"
+
 # Heat map
 task_matrix_180 %>%
   drop_na(Per_Close, KSS) %>%
@@ -769,37 +773,40 @@ imap_dfr(models[["per_close"]], function(m, frames) {
   scale_x_log10() +
   labs(x = "Odds ratio (95% CI, log scale)", y = NULL)
 
-lapply(
-  models[["per_close"]],
-  function(model) {
-    plot_model(
-      model,
-      type = "pred",
-      terms = c("BAC", "Phase"),
-      ci.lvl = 0.95,
-      axis.title = c("BrAC", "Phase"),
-      legend.title = "Segment type",
-      title = "Interaction plot: Per Close vs Phase"
-    ) + scale_x_continuous(labels = function(x) x / 100)
-  }
-)
-lapply(
-  models[["per_close_80"]],
-  function(model) {
-    plot_model(
-      model,
-      type = "pred",
-      terms = c("BAC", "Phase"),
-      ci.lvl = 0.95,
-      axis.title = c("BrAC", "Phase"),
-      legend.title = "Segment type",
-      title = "Interaction plot: Per Close (PM80) vs Phase"
-    ) + scale_x_continuous(labels = function(x) x / 100)
-  }
-)
+for (frames in c("180", "300", "600")) {
+  print(glue("Segment length: {as.numeric(frames) / 60}s"))
+  print(summary(models[["per_close"]][[frames]]))
+  print(summary(models[["per_close_80"]][[frames]]))
 
-lapply(models[["per_close"]], summary)
-lapply(models[["per_close_80"]], summary)
+  print(
+    plot_model(
+      models[["per_close"]][[frames]],
+      type = "pred",
+      terms = c("BAC", "Phase"),
+      ci.lvl = 0.95,
+      axis.title = c("BrAC", "PERCLOS"),
+      legend.title = "Segment type",
+      title = glue(
+        "Interaction plot: PERCLOS vs BrAC, by Phase ",
+        "({as.numeric(frames)/60}s segments)"
+      )
+    ) + scale_x_continuous(labels = function(x) x / 100)
+  )
+  print(
+    plot_model(
+      models[["per_close_80"]][[frames]],
+      type = "pred",
+      terms = c("BAC", "Phase"),
+      ci.lvl = 0.95,
+      axis.title = c("BrAC", "PERCLOS (PM80)"),
+      legend.title = "Segment type",
+      title = glue(
+        "Interaction plot: PERCLOS (PM80) vs BrAC, by Phase ",
+        "({as.numeric(frames)/60}s segments)"
+      )
+    ) + scale_x_continuous(labels = function(x) x / 100)
+  )
+}
 ```
 
 ## Brake force analysis
