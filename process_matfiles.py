@@ -2,9 +2,12 @@ import sys
 import site
 
 site.addsitedir(site.getusersitepackages())
+
 import pandas as pd
 import numpy as np
 from scipy.io import loadmat
+import psutil
+import concurrent.futures
 
 ## Directory of all .MAT files
 matdata_dir = "./data/matfiles"
@@ -40,9 +43,6 @@ reduced_disp = reduced_disp.assign(
     MatName=reduced_disp["DaqName"].str[:-4] + ".mat"
 ).reset_index(0, drop=True)
 
-## Initialize array of matfile timeseries
-temp_df = []
-
 # Names of variables to extract, order does not matter since final_df is ordered at end
 variable_names = dict(
     zip(
@@ -51,25 +51,25 @@ variable_names = dict(
     )
 )
 
-# Read in each mat file
-for i in range(reduced_disp.shape[0] - 1):
+
+# Read in each matfile
+def process_file(i):
 
     # Only add valid subjects (those with drive-level info in subj_drives)
     if int(reduced_disp["Subject"][i]) not in subj_drives["subject_id"].values:
-        continue
+        return None, None
 
     ## Read current mat file
     fname = matdata_dir + "/" + reduced_disp["MatName"][i]
     try:
         data = loadmat(fname)
-        print(
-            f"Successfully read {fname} ({i + 1}/{reduced_disp.shape[0] - 1})"
-        )
+        msg = f"Successfully read {fname} ({i + 1}/{reduced_disp.shape[0] - 1})"
     except FileNotFoundError:
-        print(
-            f"Skipping {fname}: File not found ({i + 1}/{reduced_disp.shape[0] - 1})"
+        msg = (
+            f"Skipping {fname}: File not found "
+            + f"({i + 1}/{reduced_disp.shape[0] - 1})"
         )
-        continue
+        return None, msg
 
     # Initialize variable series
     variable_series = {}
@@ -115,17 +115,15 @@ for i in range(reduced_disp.shape[0] - 1):
             variable_series[key] = np.repeat(99, nstep)
 
     ## Assemble DF w/ Subject and Drive metadata
-    temp_df.append(pd.DataFrame(variable_series))
-    temp_df[-1].insert(
-        0, "Subject", np.repeat(reduced_disp["Subject"][i], nstep)
-    )
-    temp_df[-1].insert(1, "Drive", np.repeat(reduced_disp["DriveN"][i], nstep))
-    temp_df[-1]["DaqName"] = np.repeat(reduced_disp["MatName"][i][:-4], nstep)
+    df = pd.DataFrame(variable_series)
+    df.insert(0, "Subject", np.repeat(reduced_disp["Subject"][i], nstep))
+    df.insert(1, "Drive", np.repeat(reduced_disp["DriveN"][i], nstep))
+    df["DaqName"] = np.repeat(reduced_disp["MatName"][i][:-4], nstep)
 
     # Convert eyelid closed variables to boolean
     for side in ["Left", "Right"]:
-        temp_df[-1][f"{side}_Eyelid_Closed"] = (
-            temp_df[-1][f"{side}_Eyelid_Closed"]
+        df[f"{side}_Eyelid_Closed"] = (
+            df[f"{side}_Eyelid_Closed"]
             .apply(
                 lambda x: (
                     x[0] if isinstance(x, np.ndarray) and len(x) > 0 else x
@@ -136,40 +134,75 @@ for i in range(reduced_disp.shape[0] - 1):
             .map({"true": True, "false": False})
             .astype("boolean")
         )
+    return df, msg
 
-## Concatenate all matfile dataframes into one
-final_df = pd.concat(temp_df, ignore_index=True)[
-    varfile["Ordered Columns"].tolist()
-]
-del temp_df
 
-# Add fatigue and BAC info
-# NOTE NA values in some cases on restarts because they weren't asked again
-# before the second Daq, currently this is unhandled
-print("Processing fatigue, RTD, and BAC info...")
-subj_drives["DaqName"] = subj_drives["Daq"].str[:-4]
-subj_drives = subj_drives.loc[
-    :, ["DaqName", "rtd", "csra_kss_score", "start_BAC"]
-].rename(
-    columns={
-        "rtd": "Ready_to_Drive",
-        "csra_kss_score": "KSS_Score",
-        "start_BAC": "Start_BAC",
-    }
+# Calculate the number of concurrent processes to run
+num_processes = max(
+    1,  # Ensure at least one process
+    min(
+        (psutil.virtual_memory().available - (3 * 1024**3))
+        // int(1.5 * 1024**3),
+        psutil.cpu_count() - 1,  # Ensure at least one free CPU thread
+    ),
 )
-subj_drives["Ready_to_Drive"] = subj_drives["Ready_to_Drive"] == 1
-final_df = pd.merge(final_df, subj_drives, on="DaqName", how="left")
 
-# Make factor variables
-print("Converting to factor variables...")
-for col in [
-    "DaqName",
-    "Subject",
-    "Drive",
-    "Task_Available",
-    "EventName",
-]:
-    final_df[col] = final_df[col].astype("category")
 
-print("Writing output...")
-final_df.to_feather("./data/non_aug_data.feather")
+# Process each matfile in parallel
+def loop():
+    with concurrent.futures.ProcessPoolExecutor(
+        max_workers=num_processes
+    ) as executor:
+        for df, msg in executor.map(
+            process_file, range(reduced_disp.shape[0] - 1)
+        ):
+            if df is not None:
+                temp_df.append(df)
+            if msg is not None:
+                print(msg)
+
+
+if __name__ == "__main__":
+
+    ## Initialize array of matfile timeseries
+    temp_df = []
+
+    # Run matfile processing
+    loop()
+
+    ## Concatenate all matfile dataframes into one
+    final_df = pd.concat(temp_df, ignore_index=True)[
+        varfile["Ordered Columns"].tolist()
+    ]
+    del temp_df
+
+    # Add fatigue and BAC info
+    # NOTE NA values in some cases on restarts because they weren't asked again
+    # before the second Daq, currently this is unhandled
+    print("Processing fatigue, RTD, and BAC info...")
+    subj_drives["DaqName"] = subj_drives["Daq"].str[:-4]
+    subj_drives = subj_drives.loc[
+        :, ["DaqName", "rtd", "csra_kss_score", "start_BAC"]
+    ].rename(
+        columns={
+            "rtd": "Ready_to_Drive",
+            "csra_kss_score": "KSS_Score",
+            "start_BAC": "Start_BAC",
+        }
+    )
+    subj_drives["Ready_to_Drive"] = subj_drives["Ready_to_Drive"] == 1
+    final_df = pd.merge(final_df, subj_drives, on="DaqName", how="left")
+
+    # Make factor variables
+    print("Converting to factor variables...")
+    for col in [
+        "DaqName",
+        "Subject",
+        "Drive",
+        "Task_Available",
+        "EventName",
+    ]:
+        final_df[col] = final_df[col].astype("category")
+
+    print("Writing output...")
+    final_df.to_feather("./data/non_aug_data.feather")
