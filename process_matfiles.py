@@ -21,16 +21,38 @@ subj_drives = pd.read_csv("./data/subject_drive_info.csv")
 ## All analyses should only use files marked "Reduced"
 reduced_disp = disposition[disposition["Reduced"] == "X"]
 
+## Variable maps
+task_map = pd.read_excel(
+    "./variable_maps.xlsx",
+    sheet_name="Task_Available",
+    keep_default_na=False,
+    index_col="key",
+).to_dict()["value"]
+event_map = pd.read_excel(
+    "./variable_maps.xlsx",
+    sheet_name="EventName",
+    keep_default_na=False,
+    index_col="key",
+).to_dict()["value"]
+
 ## Add .mat to DAQs so they can be read from the mat data directory, reset index to facilitate looping
 reduced_disp = reduced_disp.assign(
     MatName=reduced_disp["DaqName"].str[:-4] + ".mat"
 ).reset_index(0, drop=True)
 
-## Ensure order of columns
-final_df = pd.DataFrame(columns=varfile["Ordered Columns"].tolist())
+## Initialize array of matfile timeseries
+temp_df = []
 
-# Read in each mat file and
-for i in range(0, reduced_disp.shape[0] - 1):
+# Names of variables to extract, order does not matter since final_df is ordered at end
+variable_names = dict(
+    zip(
+        varfile["Variable Names"].dropna(),
+        varfile["Original Names"].dropna(),
+    )
+)
+
+# Read in each mat file
+for i in range(reduced_disp.shape[0] - 1):
 
     # Only add valid subjects (those with drive-level info in subj_drives)
     if int(reduced_disp["Subject"][i]) not in subj_drives["subject_id"].values:
@@ -40,51 +62,46 @@ for i in range(0, reduced_disp.shape[0] - 1):
     fname = matdata_dir + "/" + reduced_disp["MatName"][i]
     try:
         data = loadmat(fname)
-        print(f"Successfully read {fname} ({i + 1}/{reduced_disp.shape[0] - 1})")
+        print(
+            f"Successfully read {fname} ({i + 1}/{reduced_disp.shape[0] - 1})"
+        )
     except FileNotFoundError:
-        print(f"Skipping {fname}: File not found ({i + 1}/{reduced_disp.shape[0] - 1})")
+        print(
+            f"Skipping {fname}: File not found ({i + 1}/{reduced_disp.shape[0] - 1})"
+        )
         continue
 
-    # Names of variables to extract, order does not matter since final_df is initialized
-    variable_names = dict(
-        zip(varfile["Variable Names"].dropna(), varfile["Original Names"].dropna())
-    )
+    # Initialize variable series
     variable_series = {}
 
     ## Full lat pos (of vehicle) series (shaped differently so taken differently)
     ## And road width to compare to lane deviation
-    variable_series["Vehicle_Lat_Dev"] = data["elemDataI"]["SCC_Lane_Deviation"][0][0][
-        :, 1
-    ].flatten()
-    variable_series["Road_Width"] = data["elemDataI"]["SCC_Lane_Deviation"][0][0][
-        :, 2
-    ].flatten()
+    variable_series["Vehicle_Lat_Dev"] = data["elemDataI"][
+        "SCC_Lane_Deviation"
+    ][0][0][:, 1].flatten()
+    variable_series["Road_Width"] = data["elemDataI"]["SCC_Lane_Deviation"][0][
+        0
+    ][:, 2].flatten()
 
     # Code task availability from LogStream
     variable_series["Task_Available"] = (
-        pd.Series(data["elemDataI"]["SCC_LogStreams"][0][0][:, 2].flatten().astype(int))
-        .map(
-            pd.read_excel(
-                "./variable_maps.xlsx",
-                sheet_name="Task_Available",
-                keep_default_na=False,
-                index_col="key",
-            ).to_dict()["value"]
+        pd.Series(
+            data["elemDataI"]["SCC_LogStreams"][0][0][:, 2]
+            .flatten()
+            .astype(int)
         )
+        .map(task_map)
         .fillna("None")
     )
 
     # Code event names from LogStream
     variable_series["EventName"] = (
-        pd.Series(data["elemDataI"]["SCC_LogStreams"][0][0][:, 1].flatten().astype(int))
-        .map(
-            pd.read_excel(
-                "./variable_maps.xlsx",
-                sheet_name="EventName",
-                keep_default_na=False,
-                index_col="key",
-            ).to_dict()["value"]
+        pd.Series(
+            data["elemDataI"]["SCC_LogStreams"][0][0][:, 1]
+            .flatten()
+            .astype(int)
         )
+        .map(event_map)
         .fillna("None")
     )
 
@@ -97,35 +114,38 @@ for i in range(0, reduced_disp.shape[0] - 1):
         except ValueError:
             variable_series[key] = np.repeat(99, nstep)
 
-    ## Assemble DF w/ Subject and Drive meta data
-    temp_df = pd.DataFrame(variable_series)
-    temp_df.insert(0, "Subject", np.repeat(reduced_disp["Subject"][i], nstep))
-    temp_df.insert(1, "Drive", np.repeat(reduced_disp["DriveN"][i], nstep))
-    temp_df["DaqName"] = np.repeat(reduced_disp["MatName"][i][:-4], nstep)
-
-    ## Attach "Sample" for each 60 sec sample
-    temp_df["Sample"] = 1 + temp_df.index // 3600
-
-    ## Discard any samples that aren't length 3600
-    # NOTE might not want to discard these if we aren't using samples
-    # NOTE samples are not all equal lengths if below line is commented out
-    # temp_df = temp_df[temp_df.groupby("Sample")["Sample"].transform("size") == 3600]
-
-    ## Append the temp df to the current final df
-    final_df = pd.concat([final_df, temp_df], ignore_index=True)
-
-# Convert eyelid closed variables to boolean
-print("Processing eyelid closed variables...")
-for side in ["Left", "Right"]:
-    final_df[f"{side}_Eyelid_Closed"] = (
-        final_df[f"{side}_Eyelid_Closed"]
-        .apply(lambda x: str(x[0]).lower() if isinstance(x, list) else str(x).lower())
-        .replace({"['true']": True, "['false']": False, "99": np.nan, "[]": np.nan})
-        .astype("boolean")
+    ## Assemble DF w/ Subject and Drive metadata
+    temp_df.append(pd.DataFrame(variable_series))
+    temp_df[-1].insert(
+        0, "Subject", np.repeat(reduced_disp["Subject"][i], nstep)
     )
+    temp_df[-1].insert(1, "Drive", np.repeat(reduced_disp["DriveN"][i], nstep))
+    temp_df[-1]["DaqName"] = np.repeat(reduced_disp["MatName"][i][:-4], nstep)
+
+    # Convert eyelid closed variables to boolean
+    for side in ["Left", "Right"]:
+        temp_df[-1][f"{side}_Eyelid_Closed"] = (
+            temp_df[-1][f"{side}_Eyelid_Closed"]
+            .apply(
+                lambda x: (
+                    x[0] if isinstance(x, np.ndarray) and len(x) > 0 else x
+                )
+            )
+            .astype("string")
+            .str.lower()
+            .map({"true": True, "false": False})
+            .astype("boolean")
+        )
+
+## Concatenate all matfile dataframes into one
+final_df = pd.concat(temp_df, ignore_index=True)[
+    varfile["Ordered Columns"].tolist()
+]
+del temp_df
 
 # Add fatigue and BAC info
-# NOTE NA values in some cases on restarts because they weren't asked again before the second Daq, currently this is unhandled
+# NOTE NA values in some cases on restarts because they weren't asked again
+# before the second Daq, currently this is unhandled
 print("Processing fatigue, RTD, and BAC info...")
 subj_drives["DaqName"] = subj_drives["Daq"].str[:-4]
 subj_drives = subj_drives.loc[
@@ -140,20 +160,16 @@ subj_drives = subj_drives.loc[
 subj_drives["Ready_to_Drive"] = subj_drives["Ready_to_Drive"] == 1
 final_df = pd.merge(final_df, subj_drives, on="DaqName", how="left")
 
-# Generate sample IDs
-print("Processing sample IDs...")
-final_df["Sample_ID"] = "ID_" + final_df.loc[:, ["Subject", "Drive", "Sample"]].astype(
-    str
-).agg("_".join, axis=1)
-
 # Make factor variables
 print("Converting to factor variables...")
-final_df["DaqName"] = final_df["DaqName"].astype("category")
-final_df["Subject"] = final_df["Subject"].astype("category")
-final_df["Drive"] = final_df["Drive"].astype("category")
-final_df["Sample_ID"] = final_df["Sample_ID"].astype("category")
-final_df["Task_Available"] = final_df["Task_Available"].astype("category")
-final_df["EventName"] = final_df["EventName"].astype("category")
+for col in [
+    "DaqName",
+    "Subject",
+    "Drive",
+    "Task_Available",
+    "EventName",
+]:
+    final_df[col] = final_df[col].astype("category")
 
 print("Writing output...")
 final_df.to_feather("./data/non_aug_data.feather")
